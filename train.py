@@ -6,6 +6,9 @@ import torch.distributed as dist
 import idr_torch 
 from torch.distributed.fsdp import fully_shard
 from torch.utils.data.distributed import DistributedSampler
+import logging
+
+logging.basicConfig(level=logging.INFO)
 
 
 def setup_distributed():
@@ -22,42 +25,39 @@ def setup_distributed():
 def cleanup():
     # Termine le processus distribué
     dist.destroy_process_group()
-    
-    
+
 
 def main():
     device = setup_distributed()
     current_rank = idr_torch.rank
 
     if current_rank == 0:
-        print("Processus distribué initialisé.")
+        logging.info("Processus distribué initialisé.")
     # Choisis un modèle plus petit pour le test
-    model_name = "croissantllm/CroissantLLMBase"
+    model_name = "croissant_model"
 
-
-
-    tokenizer = AutoTokenizer.from_pretrained(model_name, token=token)
+    tokenizer = AutoTokenizer.from_pretrained(model_name, local_files_only=True)
     tokenizer.add_special_tokens({'pad_token': '<pad>'})  # pour le padding si nécessaire
 
     if current_rank == 0:
-        print("Tokeniseur chargé.")
+        logging.info("Tokeniseur chargé.")
 
     # Charge le modèle en bfloat16 si tu es sur A100
     model = AutoModelForCausalLM.from_pretrained(
         model_name,
         torch_dtype=torch.bfloat16,
-        token=token  
+	local_files_only=True
     )
 
     if current_rank == 0:
-        print("Modèle chargé.")
+        logging.info("Modèle chargé.")
 
     for layer in model.model.layers:
         fully_shard(layer)
     fully_shard(model)
 
     if current_rank == 0:
-        print("Modèle sharded avec FSDP.")
+        logging.info("Modèle sharded avec FSDP.")
 
     optim = torch.optim.AdamW(model.parameters(), lr=1e-5)
 
@@ -68,7 +68,7 @@ def main():
     ] * 100
 
     if current_rank == 0:
-        print("Préparation des données.")
+        logging.info("Préparation des données.")
 
     encodings = tokenizer(
         texts,
@@ -84,7 +84,7 @@ def main():
     dataset = torch.utils.data.TensorDataset(input_ids, attention_mask, labels)
     sampler = DistributedSampler(
         dataset,
-        num_replicas=idr_torch.world_size,
+        num_replicas=idr_torch.size,
         rank=idr_torch.rank
     )
     dataloader = torch.utils.data.DataLoader(
@@ -107,7 +107,7 @@ def main():
             optim.step()
             optim.zero_grad()
             if idr_torch.rank == 0:
-                print(f"Loss: {loss.item()}")
+                logging.info(f"Loss: {loss.item()}")
     cleanup()   
 
 
